@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PasteVault — Ephemeral Secret & Code Sharing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Top System Telemetry Bar -->
+  <header class="telemetry-bar">
+    <div class="container telemetry-inner">
+      <div class="brand">
+        <span class="brand-name">PASTEVAULT</span>
+        <span class="brand-divider" aria-hidden="true">/</span>
+        <span class="brand-subtitle">EPHEMERAL SECRET VAULT</span>
+      </div>
+
+      <div class="telemetry-metrics" role="status" aria-live="polite">
+        <div class="telemetry-item">
+          <span class="telemetry-label">NODE</span>
+          <span id="telemetry-node" class="telemetry-value mono">--</span>
+        </div>
+
+        <div class="telemetry-item">
+          <span class="telemetry-label">REDIS</span>
+          <span class="status-inline">
+            <span id="dot-redis" class="status-dot status-dot--neutral"></span>
+            <span id="telemetry-redis" class="telemetry-value mono">checking</span>
+          </span>
+        </div>
+
+        <div class="telemetry-item">
+          <span class="telemetry-label">POSTGRES</span>
+          <span class="status-inline">
+            <span id="dot-postgres" class="status-dot status-dot--neutral"></span>
+            <span id="telemetry-postgres" class="telemetry-value mono">checking</span>
+          </span>
+        </div>
+
+        <div class="telemetry-item">
+          <span class="telemetry-label">LATENCY</span>
+          <span id="telemetry-latency" class="telemetry-value mono">-- ms</span>
+        </div>
+
+        <div class="telemetry-actions">
+          <button id="btn-probe" type="button" class="btn btn-ghost btn-xs">
+            Probe Node
+          </button>
+          <button id="btn-lb-test" type="button" class="btn btn-secondary btn-xs">
+            Run LB Test (10x)
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-layout">
+    <!-- Security Architecture Strip -->
+    <section class="intro-strip">
+      <p class="intro-copy">
+        Payloads are sealed in memory with <span class="mono">AES-256-GCM</span> and stored strictly in volatile Redis with enforced TTL expiration. Raw secrets never touch PostgreSQL or disk storage.
+      </p>
+      <span class="intro-badge mono">ZERO-DISK PERSISTENCE</span>
+    </section>
+
+    <!-- Collapsible Load Balancer Diagnostics Drawer -->
+    <section id="lb-panel" class="card lb-card hidden" aria-live="polite">
+      <div class="lb-header">
+        <div class="lb-title-group">
+          <span class="status-dot status-dot--active"></span>
+          <span class="lb-title">Nginx Round-Robin Load Balancer Diagnostics</span>
+          <span id="lb-summary-meta" class="mono muted-text">Running 10 probes...</span>
+        </div>
+        <button id="btn-close-lb" type="button" class="btn btn-ghost btn-xs">Close</button>
+      </div>
+      <div id="lb-bars" class="lb-body"></div>
+    </section>
+
+    <!-- KPI Metrics Strip -->
+    <section class="kpi-grid" aria-label="Vault Lifecycle Summary">
+      <div class="kpi-card">
+        <span class="kpi-label">TOTAL SEALED</span>
+        <span id="kpi-total" class="kpi-value mono">0</span>
+        <span class="kpi-foot">Recorded in audit ledger</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">ACTIVE IN RAM</span>
+        <span class="kpi-value-row">
+          <span class="status-dot status-dot--active"></span>
+          <span id="kpi-active" class="kpi-value mono">0</span>
+        </span>
+        <span class="kpi-foot">Live encrypted keys in Redis</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">BURNED ON READ</span>
+        <span class="kpi-value-row">
+          <span class="status-dot status-dot--danger"></span>
+          <span id="kpi-burned" class="kpi-value mono">0</span>
+        </span>
+        <span class="kpi-foot">Purged via atomic GETDEL</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">EXPIRED (TTL)</span>
+        <span id="kpi-expired" class="kpi-value mono">0</span>
+        <span class="kpi-foot">Auto-evicted upon expiry</span>
+      </div>
+    </section>
+
+    <!-- Primary Two-Column Workspace -->
+    <div class="workspace-grid">
+      <!-- 1. Create Ephemeral Secret Panel -->
+      <section class="card" aria-labelledby="create-heading">
+        <div class="card-header">
+          <div>
+            <h1 id="create-heading" class="card-title">Create Ephemeral Secret</h1>
+            <p class="card-subtitle">Encrypt credentials, environment blocks, or code snippets with automatic purge.</p>
+          </div>
+          <span class="spec-tag mono">AES-256-GCM</span>
+        </div>
+
+        <form id="create-form" class="card-body">
+          <div class="field-group">
+            <div class="field-header-row">
+              <label for="secret-input" class="field-label">Secret Payload</label>
+              <div class="preset-group" aria-label="Insert sample payload">
+                <span class="preset-label">Presets:</span>
+                <button type="button" class="preset-btn mono" data-preset="env">.env</button>
+                <button type="button" class="preset-btn mono" data-preset="json">JSON</button>
+                <button type="button" class="preset-btn mono" data-preset="key">API Key</button>
+                <button type="button" class="preset-btn mono" data-preset="clear">Clear</button>
+              </div>
+            </div>
+
+            <textarea
+              id="secret-input"
+              name="content"
+              class="code-textarea mono"
+              rows="9"
+              placeholder="DATABASE_URL=postgres://user:pass@internal:5432/prod
+STRIPE_SECRET_KEY=sk_live_..."
+              spellcheck="false"
+              required
+            ></textarea>
+
+            <div class="payload-meter">
+              <span id="payload-stats" class="mono muted-text">0 B / 256 KiB · 0 lines</span>
+              <span class="mono muted-text">96-bit random IV per secret</span>
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <div class="field-group">
+              <span class="field-label">Expiration Policy (TTL)</span>
+              <div class="ttl-group" role="radiogroup" aria-label="Expiration Policy">
+                <label class="ttl-option">
+                  <input type="radio" name="ttlSeconds" value="60" />
+                  <span class="mono">60s</span>
+                </label>
+                <label class="ttl-option">
+                  <input type="radio" name="ttlSeconds" value="600" checked />
+                  <span class="mono">10m</span>
+                </label>
+                <label class="ttl-option">
+                  <input type="radio" name="ttlSeconds" value="3600" />
+                  <span class="mono">1h</span>
+                </label>
+                <label class="ttl-option">
+                  <input type="radio" name="ttlSeconds" value="86400" />
+                  <span class="mono">24h</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <span class="field-label">Access Mode</span>
+              <label class="checkbox-card" for="burn-toggle">
+                <input id="burn-toggle" type="checkbox" name="burnAfterRead" checked />
+                <span class="checkbox-copy">
+                  <span class="checkbox-title">Burn After Reading</span>
+                  <span class="checkbox-desc">Atomic Redis GETDEL on first retrieval</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="actions-row">
+            <button id="btn-create" type="submit" class="btn btn-primary">
+              Generate Secure Link
+            </button>
+            <span id="create-error" class="inline-error" role="alert"></span>
+          </div>
+        </form>
+
+        <!-- Created Link + CLI Output -->
+        <div id="create-result" class="result-drawer hidden" aria-live="polite">
+          <div class="result-meta">
+            <span class="status-inline">
+              <span class="status-dot status-dot--active"></span>
+              <span class="result-label">SEALED IN REDIS</span>
+            </span>
+            <span id="created-meta-detail" class="mono muted-text"></span>
+          </div>
+
+          <div class="copy-stack">
+            <div class="copy-bar">
+              <input id="created-url" type="text" class="copy-input mono" readonly aria-label="Generated secret URL" />
+              <button id="btn-copy-link" type="button" class="btn btn-secondary">Copy Link</button>
+              <button id="btn-open-created" type="button" class="btn btn-ghost">Retrieve</button>
+            </div>
+
+            <div class="copy-bar">
+              <input id="created-curl" type="text" class="copy-input copy-input--subtle mono" readonly aria-label="CLI curl command" />
+              <button id="btn-copy-curl" type="button" class="btn btn-ghost btn-xs">Copy curl</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Retrieve & Decrypt Secret Panel -->
+      <section class="card" aria-labelledby="retrieve-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="retrieve-heading" class="card-title">Retrieve & Decrypt Secret</h2>
+            <p class="card-subtitle">Inspect a shared link parameter or enter a Paste ID manually.</p>
+          </div>
+          <span id="retrieve-node-badge" class="spec-tag mono">STANDBY</span>
+        </div>
+
+        <div class="card-body">
+          <form id="retrieve-form" class="lookup-form">
+            <label for="paste-id-input" class="sr-only">Paste ID</label>
+            <input
+              id="paste-id-input"
+              type="text"
+              class="text-input mono"
+              placeholder="Enter Paste ID (e.g. k9X2mP4qR8vL1wN0)"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="btn-retrieve" type="submit" class="btn btn-primary">
+              Decrypt
+            </button>
+          </form>
+
+          <!-- Empty State -->
+          <div id="retrieve-empty" class="viewer-placeholder">
+            <p class="placeholder-title">No secret loaded</p>
+            <p class="placeholder-desc">
+              Open a URL containing <span class="mono">?id=<pasteId></span> or click any Paste ID in the audit ledger below.
+            </p>
+          </div>
+
+          <!-- Decrypted Secret Viewer -->
+          <div id="retrieve-success" class="viewer-panel hidden">
+            <div id="burn-banner" class="banner banner--danger hidden">
+              <span class="status-dot status-dot--danger"></span>
+              <span>BURNED ON READ — Payload permanently purged from Redis</span>
+            </div>
+
+            <div id="ttl-banner" class="banner banner--active hidden">
+              <span class="status-dot status-dot--active"></span>
+              <span>ACTIVE IN MEMORY — Expires in <strong id="ttl-countdown" class="mono">--</strong></span>
+            </div>
+
+            <div class="viewer-toolbar">
+              <span id="viewer-meta" class="mono muted-text"></span>
+              <div class="viewer-actions">
+                <button id="btn-wrap-toggle" type="button" class="btn btn-ghost btn-xs">
+                  Wrap: ON
+                </button>
+                <button id="btn-download-content" type="button" class="btn btn-ghost btn-xs">
+                  Download .txt
+                </button>
+                <button id="btn-copy-content" type="button" class="btn btn-secondary btn-xs">
+                  Copy Content
+                </button>
+              </div>
+            </div>
+
+            <div id="decrypted-output" class="code-viewer code-viewer--wrap mono" role="region" aria-label="Decrypted secret payload"></div>
+          </div>
+
+          <!-- 404 Expired / Burned State -->
+          <div id="retrieve-404" class="error-panel hidden" role="alert">
+            <div class="error-code mono">404 — Secret Expired or Burned</div>
+            <p id="retrieve-404-detail" class="error-desc">
+              This secret is no longer present in volatile memory. One-time secrets are atomically destroyed upon first read, and TTL secrets are purged automatically upon expiration.
+            </p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 3. Non-Sensitive Audit Ledger -->
+    <section class="card ledger-card" aria-labelledby="audit-heading">
+      <div class="card-header ledger-header">
+        <div>
+          <h2 id="audit-heading" class="card-title">Non-Sensitive Audit Ledger</h2>
+          <p class="card-subtitle">
+            PostgreSQL lifecycle metadata only — raw payloads and ciphertexts are never persisted to disk.
+          </p>
+        </div>
+
+        <div class="ledger-controls">
+          <div class="filter-group" role="tablist" aria-label="Filter by status">
+            <button type="button" class="filter-tab is-active" data-status="ALL">ALL</button>
+            <button type="button" class="filter-tab" data-status="ACTIVE">ACTIVE</button>
+            <button type="button" class="filter-tab" data-status="BURNED">BURNED</button>
+            <button type="button" class="filter-tab" data-status="EXPIRED">EXPIRED</button>
+          </div>
+
+          <input
+            id="audit-search"
+            type="search"
+            class="search-input mono"
+            placeholder="Filter by ID or node..."
+            aria-label="Filter audit ledger"
+          />
+
+          <span id="audit-count" class="mono muted-text">0 records</span>
+          <button id="btn-refresh-audit" type="button" class="btn btn-ghost btn-xs">
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrapper">
+        <table class="audit-table">
+          <thead>
+            <tr>
+              <th>Paste ID</th>
+              <th>Expiration Policy</th>
+              <th>Burn Mode</th>
+              <th>Status</th>
+              <th>Handled By Node</th>
+              <th>Created At</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody">
+            <tr>
+              <td colspan="6" class="table-empty">Loading audit ledger...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="mono muted-text">PasteVault Multi-Container Reference Architecture</span>
+      <span class="mono muted-text">Nginx L7 LB / Node.js 20 / Redis 7 / PostgreSQL 16</span>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

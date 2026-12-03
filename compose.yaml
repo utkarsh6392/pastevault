@@ -1,0 +1,240 @@
+name: pastevault
+
+networks:
+  pastevault-net:
+    name: pastevault-net
+    driver: bridge
+
+volumes:
+  postgres_data:
+    name: pastevault_postgres_data
+  prometheus_data:
+    name: pastevault_prometheus_data
+  grafana_data:
+    name: pastevault_grafana_data
+
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  environment:
+    NODE_ENV: "production"
+    PORT: "3001"
+    ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+    REDIS_HOST: "redis"
+    REDIS_PORT: "6379"
+    REDIS_PASSWORD: "${REDIS_PASSWORD}"
+    PGHOST: "database"
+    PGPORT: "5432"
+    PGDATABASE: "${POSTGRES_DB}"
+    PGUSER: "${POSTGRES_USER}"
+    PGPASSWORD: "${POSTGRES_PASSWORD}"
+  networks:
+    - pastevault-net
+  depends_on:
+    database:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  healthcheck:
+    test:
+      - "CMD"
+      - "node"
+      - "-e"
+      - "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        cpus: "0.50"
+        memory: "256M"
+
+services:
+  nginx:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    container_name: pastevault-nginx
+    hostname: pastevault-nginx
+    ports:
+      - "8080:80"
+    sysctls:
+      - "net.ipv4.ip_unprivileged_port_start=80"
+    networks:
+      - pastevault-net
+    depends_on:
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "wget -q -O /dev/null http://127.0.0.1:80/nginx-health || exit 1"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: "128M"
+
+  backend-1:
+    <<: *backend-common
+    container_name: pastevault-api-1
+    hostname: pastevault-api-1
+
+  backend-2:
+    <<: *backend-common
+    container_name: pastevault-api-2
+    hostname: pastevault-api-2
+
+  redis:
+    image: redis:7-alpine
+    container_name: pastevault-redis
+    hostname: pastevault-redis
+    user: "999:999"
+    command:
+      - "redis-server"
+      - "--save"
+      - ""
+      - "--appendonly"
+      - "no"
+      - "--maxmemory"
+      - "128mb"
+      - "--maxmemory-policy"
+      - "volatile-ttl"
+      - "--requirepass"
+      - "${REDIS_PASSWORD}"
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD}"
+    networks:
+      - pastevault-net
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q PONG"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.30"
+          memory: "192M"
+
+  database:
+    image: postgres:16-alpine
+    container_name: pastevault-db
+    hostname: pastevault-db
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB}"
+      POSTGRES_USER: "${POSTGRES_USER}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+    volumes:
+      - "postgres_data:/var/lib/postgresql/data"
+      - "./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro"
+    networks:
+      - pastevault-net
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: "384M"
+
+  backup:
+    build:
+      context: ./backup
+      dockerfile: Dockerfile
+    container_name: pastevault-backup
+    hostname: pastevault-backup
+    environment:
+      PGHOST: "database"
+      PGPORT: "5432"
+      PGDATABASE: "${POSTGRES_DB}"
+      PGUSER: "${POSTGRES_USER}"
+      PGPASSWORD: "${POSTGRES_PASSWORD}"
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-300}"
+      BACKUP_RETENTION_COUNT: "${BACKUP_RETENTION_COUNT:-10}"
+    volumes:
+      - "./backups:/backups"
+    networks:
+      - pastevault-net
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.20"
+          memory: "128M"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: pastevault-prometheus
+    hostname: pastevault-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "9090:9090"
+    volumes:
+      - "./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "prometheus_data:/prometheus"
+    networks:
+      - pastevault-net
+    depends_on:
+      backend-1:
+        condition: service_healthy
+      backend-2:
+        condition: service_healthy
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.35"
+          memory: "256M"
+
+  grafana:
+    image: grafana/grafana:11.2.2
+    container_name: pastevault-grafana
+    hostname: pastevault-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: "${GF_SECURITY_ADMIN_USER:-admin}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GF_SECURITY_ADMIN_PASSWORD:-pastevault-admin}"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: "/var/lib/grafana/dashboards/pastevault-overview.json"
+    volumes:
+      - "grafana_data:/var/lib/grafana"
+      - "./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro"
+    networks:
+      - pastevault-net
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.35"
+          memory: "256M"

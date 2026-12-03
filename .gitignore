@@ -1,0 +1,6 @@
+.env
+node_modules/
+backups/*.sql
+!backups/.gitkeep
+.DS_Store
+Thumbs.db
