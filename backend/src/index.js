@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const express = require('express');
 const { Pool } = require('pg');
 const Redis = require('ioredis');
@@ -22,30 +24,46 @@ const MAX_TTL_SECONDS = 86400; // 24 hours
 const PASTE_KEY_PREFIX = 'paste:';
 const PASTE_ID_REGEX = /^[A-Za-z0-9_-]{8,32}$/;
 
-const pgPool = new Pool({
-  host: process.env.PGHOST || 'database',
-  port: Number(process.env.PGPORT || 5432),
-  database: process.env.PGDATABASE || 'pastevault_audit',
-  user: process.env.PGUSER || 'pastevault',
-  password: process.env.PGPASSWORD,
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000
-});
+const pgPool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false },
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000
+    })
+  : new Pool({
+      host: process.env.PGHOST || 'database',
+      port: Number(process.env.PGPORT || 5432),
+      database: process.env.PGDATABASE || 'pastevault_audit',
+      user: process.env.PGUSER || 'pastevault',
+      password: process.env.PGPASSWORD,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000
+    });
 
-const redis = new Redis({
-  host: process.env.REDIS_HOST || 'redis',
-  port: Number(process.env.REDIS_PORT || 6379),
-  password: process.env.REDIS_PASSWORD,
+const redisOptions = {
   maxRetriesPerRequest: 3,
   enableReadyCheck: true,
   retryStrategy(times) {
     return Math.min(times * 100, 2000);
   }
-});
+};
+
+const redis = process.env.REDIS_URL
+  ? new Redis(process.env.REDIS_URL, {
+      ...redisOptions,
+      tls: process.env.REDIS_URL.startsWith('rediss://') ? {} : undefined
+    })
+  : new Redis({
+      host: process.env.REDIS_HOST || 'redis',
+      port: Number(process.env.REDIS_PORT || 6379),
+      password: process.env.REDIS_PASSWORD,
+      ...redisOptions
+    });
 
 // Atomic conditional burn-after-read script executed inside Redis's single-threaded engine.
-// Guarantees that concurrent requests for a one-time secret strictly yield at most ONE read.
 redis.defineCommand('atomicReadOrBurn', {
   numberOfKeys: 1,
   lua: `
@@ -113,7 +131,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// Internal Prometheus scrape endpoint (not exposed through Nginx)
+// Internal Prometheus scrape endpoint
 app.get('/metrics', async (_req, res) => {
   try {
     res.set('Content-Type', register.contentType);
@@ -318,7 +336,6 @@ app.get('/api/pastes/:id', async (req, res) => {
 // Retrieve recent non-sensitive audit ledger
 app.get('/api/audit', async (_req, res) => {
   try {
-    // Reconcile TTL-expired records so audit ledger reflects real-time state
     await pgPool.query(
       `UPDATE audit_logs SET status = 'EXPIRED' WHERE status = 'ACTIVE' AND expires_at <= NOW()`
     );
@@ -354,6 +371,18 @@ app.get('/api/audit', async (_req, res) => {
   }
 });
 
+// Serve static frontend when running as a single Node service (e.g., Render)
+const frontendDir = path.join(__dirname, '../../frontend');
+if (fs.existsSync(frontendDir)) {
+  app.use(express.static(frontendDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path === '/metrics') {
+      return next();
+    }
+    return res.sendFile(path.join(frontendDir, 'index.html'));
+  });
+}
+
 // Graceful shutdown handling
 async function shutdown(signal) {
   console.log(`[${NODE_NAME}] Received ${signal}, closing connections...`);
@@ -373,7 +402,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
   try {
     await ensureSchema();
     app.listen(PORT, '0.0.0.0', () => {
-      console.log(`[${NODE_NAME}] PasteVault API listening on internal port ${PORT}`);
+      console.log(`[${NODE_NAME}] PasteVault API listening on port ${PORT}`);
     });
   } catch (err) {
     console.error(`[${NODE_NAME}] Failed to start:`, err);
